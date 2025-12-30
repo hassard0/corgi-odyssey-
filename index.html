@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Corgi Odyssey</title>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #2c3e50;
+            font-family: 'Press Start 2P', cursive;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: #000;
+        }
+
+        canvas {
+            display: block;
+            image-rendering: pixelated; /* Essential for pixel art */
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+        }
+
+        /* UI Elements */
+        .panel {
+            background: #fff;
+            border: 4px dashed #e94560;
+            border-radius: 10px;
+            padding: 30px;
+            text-align: center;
+            pointer-events: auto;
+            box-shadow: 8px 8px 0 rgba(0,0,0,0.2);
+            color: #2c3e50;
+            position: relative;
+            max-width: 85%;
+            animation: float 3s ease-in-out infinite;
+        }
+
+        @keyframes float {
+            0% { transform: translateY(0px); }
+            50% { transform: translateY(-5px); }
+            100% { transform: translateY(0px); }
+        }
+
+        h1 {
+            color: #e94560;
+            font-size: 28px;
+            margin-bottom: 20px;
+            line-height: 1.4;
+            text-shadow: 2px 2px 0 #ddd;
+        }
+
+        p {
+            color: #555;
+            font-size: 12px;
+            margin-bottom: 25px;
+            line-height: 1.8;
+        }
+
+        .btn {
+            background: #27ae60;
+            color: #fff;
+            border: 2px solid #2ecc71;
+            padding: 15px 30px;
+            font-family: 'Press Start 2P', cursive;
+            font-size: 14px;
+            cursor: pointer;
+            text-transform: uppercase;
+            box-shadow: 0 4px 0 #1e8449;
+            transition: transform 0.1s;
+            border-radius: 4px;
+        }
+        
+        .btn:hover { background: #2ecc71; }
+        .btn:active { transform: translateY(4px); box-shadow: 0 0 0 #1e8449; }
+
+        .hidden { display: none !important; }
+
+        #hud {
+            position: absolute;
+            top: 20px; left: 20px; right: 20px;
+            display: flex;
+            justify-content: space-between;
+            color: #fff;
+            text-shadow: 2px 2px 0 #000;
+            font-size: 16px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="ui-layer">
+        <div id="hud" class="hidden">
+            <div>SCORE <span style="color:#f1c40f" id="score-val">0</span></div>
+            <div>BEST <span style="color:#f1c40f" id="high-score-val">0</span></div>
+        </div>
+        
+        <div id="start-screen" class="panel">
+            <h1>CORGI<br>ODYSSEY</h1>
+            <p>AVOID ROCKS, STUMPS<br>AND FLYING CREATURES!</p>
+            <button class="btn" id="start-btn">PLAY</button>
+        </div>
+
+        <div id="game-over-screen" class="panel hidden">
+            <h1>OUCH!</h1>
+            <p>DISTANCE: <span id="final-score" style="color:#e94560">0</span>M</p>
+            <button class="btn" id="restart-btn">RETRY</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    /**
+     * ENGINE: Adaptive Virtual Resolution
+     */
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d', { alpha: false }); 
+
+    let V_WIDTH = 480;
+    let V_HEIGHT = 270;
+
+    // UI
+    const ui = {
+        start: document.getElementById('start-screen'),
+        over: document.getElementById('game-over-screen'),
+        hud: document.getElementById('hud'),
+        score: document.getElementById('score-val'),
+        high: document.getElementById('high-score-val'),
+        final: document.getElementById('final-score'),
+        startBtn: document.getElementById('start-btn'),
+        restartBtn: document.getElementById('restart-btn')
+    };
+
+    // --- AUDIO SYSTEM (Synthesizer) ---
+    const AudioSys = {
+        ctx: null,
+        init() {
+            if(!this.ctx) {
+                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+        },
+        playJump() {
+            if(!this.ctx) return;
+            const o = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            o.connect(g);
+            g.connect(this.ctx.destination);
+            
+            o.type = 'square';
+            o.frequency.setValueAtTime(150, this.ctx.currentTime);
+            o.frequency.exponentialRampToValueAtTime(600, this.ctx.currentTime + 0.1);
+            
+            g.gain.setValueAtTime(0.1, this.ctx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.1);
+            
+            o.start();
+            o.stop(this.ctx.currentTime + 0.1);
+        },
+        playLevelUp() {
+            if(!this.ctx) return;
+            const t = this.ctx.currentTime;
+            const o = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            o.connect(g);
+            g.connect(this.ctx.destination);
+            
+            o.type = 'triangle';
+            o.frequency.setValueAtTime(440, t);
+            o.frequency.setValueAtTime(554, t + 0.1);
+            o.frequency.setValueAtTime(659, t + 0.2);
+            o.frequency.setValueAtTime(880, t + 0.3);
+            
+            g.gain.setValueAtTime(0.1, t);
+            g.gain.linearRampToValueAtTime(0.1, t + 0.3);
+            g.gain.linearRampToValueAtTime(0, t + 0.6);
+            
+            o.start();
+            o.stop(t + 0.6);
+        }
+    };
+
+    // --- SPRITE GENERATOR ---
+    
+    const AssetManager = {
+        sprites: {},
+        
+        createCanvas(w, h) {
+            const c = document.createElement('canvas');
+            c.width = w; c.height = h;
+            return c;
+        },
+
+        init() {
+            this.sprites.corgiRun = this.genCorgiRun();
+            this.sprites.corgiJump = this.genCorgiJump();
+            this.sprites.rock = this.genRock();
+            this.sprites.stump = this.genStump();
+            this.sprites.bat = this.genBat();
+            this.sprites.bird = this.genBird();
+            this.sprites.groundTile = this.genGround();
+            this.sprites.treeFar = this.genTreeFar();
+        },
+
+        genCorgiRun() {
+            // Detailed Blocky Legs
+            const w = 32, h = 24, frames = 4;
+            const c = this.createCanvas(w * frames, h);
+            const x = c.getContext('2d');
+
+            for(let i=0; i<frames; i++) {
+                let ox = i * w;
+                let bob = (i % 2 === 0) ? 0 : 1; 
+                x.save(); x.translate(ox, bob);
+
+                const fur = '#e67e22'; const white = '#fff'; const dark = '#d35400';
+
+                // Helper to draw blocky animated leg
+                const drawLeg = (ctx, xx, yy, angle, color) => {
+                    ctx.save();
+                    ctx.translate(xx, yy);
+                    ctx.rotate(angle);
+                    // Thigh
+                    ctx.fillStyle = color;
+                    ctx.fillRect(-3, 0, 6, 6);
+                    // Lower Leg
+                    ctx.fillStyle = white;
+                    ctx.fillRect(-2, 5, 4, 4);
+                    // Paw
+                    ctx.fillRect(-2, 9, 5, 2); 
+                    ctx.restore();
+                };
+
+                // Tail
+                let tailRot = (i===0 || i===2) ? 0 : -2;
+                x.fillStyle = fur; x.beginPath(); x.ellipse(6, 10+tailRot, 4, 3, 0, 0, Math.PI*2); x.fill();
+
+                // Back Leg
+                let blAngle = (i === 0) ? 0.4 : (i===1) ? 0 : (i===2) ? -0.4 : 0;
+                drawLeg(x, 8, 14, blAngle, dark);
+
+                // Body (Rounded Rect for pixelated look)
+                x.fillStyle = fur; 
+                x.beginPath(); x.roundRect(4, 8, 20, 10, 4); x.fill();
+                
+                // Belly
+                x.fillStyle = white; 
+                x.beginPath(); x.roundRect(8, 12, 12, 6, 3); x.fill();
+
+                // Head
+                x.fillStyle = fur;
+                x.beginPath(); x.arc(22, 8, 7, 0, Math.PI*2); x.fill();
+                
+                // Snout
+                x.fillStyle = white; 
+                x.beginPath(); x.ellipse(25, 9, 3, 2, 0, 0, Math.PI*2); x.fill();
+                x.fillStyle = '#000'; 
+                x.fillRect(27, 8, 2, 2); // Nose
+
+                // Ears
+                x.fillStyle = fur;
+                x.beginPath(); x.moveTo(18, 4); x.lineTo(16, -2); x.lineTo(22, 2); x.fill();
+                x.beginPath(); x.moveTo(26, 4); x.lineTo(28, -2); x.lineTo(22, 2); x.fill();
+
+                // Eye
+                x.fillStyle = '#000'; x.fillRect(23, 6, 2, 2);
+
+                // Front Leg
+                let flAngle = (i === 0) ? -0.4 : (i===1) ? 0 : (i===2) ? 0.4 : 0;
+                drawLeg(x, 22, 14, flAngle, fur);
+
+                x.restore();
+            }
+            return c;
+        },
+
+        genCorgiJump() {
+            const w = 32, h = 24;
+            const c = this.createCanvas(w, h);
+            const x = c.getContext('2d');
+            const fur = '#e67e22'; const white = '#fff'; const dark = '#d35400';
+            
+            // Stretched legs
+            // Back Leg
+            x.fillStyle = dark; x.fillRect(2, 14, 8, 4); x.fillStyle = white; x.fillRect(8, 16, 3, 2);
+            
+            // Body
+            x.fillStyle = fur; x.beginPath(); x.roundRect(4, 6, 20, 10, 4); x.fill();
+            x.fillStyle = white; x.beginPath(); x.roundRect(8, 10, 12, 6, 3); x.fill();
+            
+            // Head
+            x.fillStyle = fur; x.beginPath(); x.arc(22, 6, 7, 0, Math.PI*2); x.fill();
+            x.fillStyle = white; x.beginPath(); x.ellipse(25, 7, 3, 2, 0, 0, Math.PI*2); x.fill();
+            x.fillStyle = '#000'; x.fillRect(27, 6, 2, 2);
+            
+            // Ears
+            x.fillStyle = fur; x.beginPath(); x.moveTo(18, 2); x.lineTo(14, -4); x.lineTo(22, 0); x.fill();
+            x.beginPath(); x.moveTo(26, 2); x.lineTo(30, -4); x.lineTo(22, 0); x.fill();
+            x.fillStyle = '#000'; x.fillRect(23, 4, 2, 2);
+            
+            // Front Leg
+            x.fillStyle = white; x.fillRect(20, 12, 8, 4);
+            
+            return c;
+        },
+
+        genRock() {
+            const w = 24, h = 20;
+            const c = this.createCanvas(w, h);
+            const x = c.getContext('2d');
+            x.fillStyle = '#95a5a6';
+            x.beginPath(); x.moveTo(4, 20); x.lineTo(2, 10); x.lineTo(8, 2); x.lineTo(18, 4); x.lineTo(22, 12); x.lineTo(20, 20); x.fill();
+            x.fillStyle = '#7f8c8d'; x.beginPath(); x.arc(8, 14, 4, 0, Math.PI*2); x.fill();
+            x.fillStyle = '#2ecc71'; // Brighter Moss
+            x.beginPath(); x.ellipse(10, 4, 3, 2, 0, 0, Math.PI*2); x.fill();
+            x.beginPath(); x.ellipse(16, 8, 4, 3, 0, 0, Math.PI*2); x.fill();
+            return c;
+        },
+
+        genStump() {
+            const w = 24, h = 24;
+            const c = this.createCanvas(w, h);
+            const x = c.getContext('2d');
+            x.fillStyle = '#795548'; x.fillRect(4, 8, 16, 16);
+            x.fillStyle = '#a1887f'; x.beginPath(); x.ellipse(12, 8, 8, 4, 0, 0, Math.PI*2); x.fill();
+            x.fillStyle = '#5d4037'; x.beginPath(); x.ellipse(12, 8, 5, 2, 0, 0, Math.PI*2); x.fill();
+            x.fillStyle = '#795548';
+            x.beginPath(); x.moveTo(4, 24); x.lineTo(0, 32); x.lineTo(8, 24); x.fill();
+            x.beginPath(); x.moveTo(20, 24); x.lineTo(24, 32); x.lineTo(16, 24); x.fill();
+            return c;
+        },
+
+        genBat() {
+            const w = 24, h = 16;
+            const c = this.createCanvas(w * 2, h);
+            const x = c.getContext('2d');
+            const draw = (ox, up) => {
+                x.save(); x.translate(ox, 0);
+                x.fillStyle = '#9b59b6'; x.beginPath(); x.arc(12, 8, 5, 0, Math.PI*2); x.fill();
+                x.fillStyle = '#fff'; x.fillRect(10, 6, 1, 2); x.fillRect(13, 6, 1, 2);
+                x.fillStyle = '#8e44ad'; x.beginPath();
+                if(up) { x.moveTo(8,6); x.quadraticCurveTo(0,0,4,10); x.lineTo(8,10); x.moveTo(16,6); x.quadraticCurveTo(24,0,20,10); x.lineTo(16,10); } 
+                else { x.moveTo(8,8); x.quadraticCurveTo(0,16,4,6); x.lineTo(8,6); x.moveTo(16,8); x.quadraticCurveTo(24,16,20,6); x.lineTo(16,6); }
+                x.fill(); x.restore();
+            };
+            draw(0, true); draw(24, false);
+            return c;
+        },
+
+        genBird() {
+            const w = 24, h = 16;
+            const c = this.createCanvas(w * 2, h);
+            const x = c.getContext('2d');
+            const draw = (ox, up) => {
+                x.save(); x.translate(ox, 0);
+                x.fillStyle = '#2980b9'; // Blue body
+                x.beginPath(); x.ellipse(12, 8, 7, 5, 0, 0, Math.PI*2); x.fill();
+                x.beginPath(); x.arc(8, 6, 5, 0, Math.PI*2); x.fill(); // Head
+                x.fillStyle = '#f1c40f'; // Beak
+                x.beginPath(); x.moveTo(4,6); x.lineTo(0,8); x.lineTo(4,9); x.fill();
+                x.fillStyle = '#3498db'; // Wings
+                x.beginPath();
+                if(up) { x.moveTo(10,6); x.lineTo(18,0); x.lineTo(16,8); }
+                else { x.moveTo(10,8); x.lineTo(18,14); x.lineTo(16,6); }
+                x.fill(); x.restore();
+            };
+            draw(0, true); draw(24, false);
+            return c;
+        },
+
+        genGround() {
+            const w = 64, h = 64;
+            const c = this.createCanvas(w, h);
+            const x = c.getContext('2d');
+            x.fillStyle = '#1e272e'; // Darker base for better night contrast
+            x.fillRect(0, 0, w, h);
+            x.fillStyle = '#27ae60'; // Grass top
+            x.fillRect(0, 0, w, 4);
+            x.fillStyle = '#2ecc71';
+            for(let i=0; i<5; i++) x.fillRect(Math.random()*w, 0, 2, 6);
+            return c;
+        },
+        
+        genTreeFar() {
+            const w = 40, h = 80;
+            const c = this.createCanvas(w, h);
+            const x = c.getContext('2d');
+            x.fillStyle = '#1e272e'; x.beginPath(); x.moveTo(20, 0); x.lineTo(40, 80); x.lineTo(0, 80); x.fill();
+            return c;
+        }
+    };
+
+    // --- GAME STATE ---
+    
+    let state = {
+        running: false,
+        score: 0,
+        highScore: localStorage.getItem('corgiOdyssey_best') || 0,
+        frames: 0,
+        speed: 2.5,
+        lastSpeedBump: 0,
+        lastAchievement: 0,
+        timeOfDay: 0, // 0.0 - 1.0
+        bgPos: 0 // Background position tracker
+    };
+
+    const corgi = {
+        x: 40, y: 0, dy: 0,
+        w: 24, h: 18,
+        grounded: false,
+        
+        update() {
+            if (controls.jump && this.grounded) {
+                AudioSys.playJump();
+                this.dy = -7.5;
+                this.grounded = false;
+                controls.jump = false;
+            }
+            this.dy += 0.4;
+            this.y += this.dy;
+            if (this.y + this.h > floorY) {
+                this.y = floorY - this.h;
+                this.dy = 0;
+                this.grounded = true;
+            }
+        },
+        
+        draw() {
+            let img = AssetManager.sprites.corgiRun;
+            let sx = 0;
+            if (!this.grounded) img = AssetManager.sprites.corgiJump;
+            else {
+                let frame = Math.floor(state.frames / 6) % 4;
+                sx = frame * 32;
+            }
+            ctx.drawImage(img, sx, 0, 32, 24, Math.floor(this.x - 4), Math.floor(this.y - 6), 32, 24);
+        }
+    };
+
+    let obstacles = [];
+    let bgObjects = [];
+    let stars = [];
+    let floorY = 0;
+
+    // --- HELPERS ---
+    
+    function lerpColor(a, b, amount) {
+        const ah = parseInt(a.replace(/#/g, ''), 16),
+              ar = ah >> 16, ag = ah >> 8 & 0xff, ab = ah & 0xff,
+              bh = parseInt(b.replace(/#/g, ''), 16),
+              br = bh >> 16, bg = bh >> 8 & 0xff, bb = bh & 0xff,
+              rr = ar + amount * (br - ar),
+              rg = ag + amount * (bg - ag),
+              rb = ab + amount * (bb - ab);
+        return '#' + ((1 << 24) + (Math.round(rr) << 16) + (Math.round(rg) << 8) + Math.round(rb)).toString(16).slice(1);
+    }
+
+    // --- SETUP ---
+
+    function resize() {
+        const aspect = window.innerWidth / window.innerHeight;
+        
+        if (aspect >= 1) {
+            V_WIDTH = 480;
+            V_HEIGHT = Math.floor(480 / aspect);
+        } else {
+            V_WIDTH = 320;
+            V_HEIGHT = Math.floor(320 / aspect);
+        }
+        
+        if(V_HEIGHT < 240) V_HEIGHT = 240;
+        
+        canvas.width = V_WIDTH;
+        canvas.height = V_HEIGHT;
+        
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
+        
+        ctx.imageSmoothingEnabled = false;
+        floorY = V_HEIGHT - 32;
+        
+        stars = [];
+        for(let i=0; i<50; i++) {
+            stars.push({x: Math.random()*V_WIDTH, y: Math.random()*V_HEIGHT*0.7, alpha: Math.random()});
+        }
+    }
+
+    function init() {
+        // Polyfill roundRect if needed
+        if (CanvasRenderingContext2D.prototype.roundRect === undefined) {
+            CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, r) {
+                if (w < 2 * r) r = w / 2;
+                if (h < 2 * r) r = h / 2;
+                this.beginPath();
+                this.moveTo(x + r, y);
+                this.arcTo(x + w, y, x + w, y + h, r);
+                this.arcTo(x + w, y + h, x, y + h, r);
+                this.arcTo(x, y + h, x, y, r);
+                this.arcTo(x, y, x + w, y, r);
+                this.closePath();
+                return this;
+            };
+        }
+
+        AssetManager.init();
+        resize();
+        window.addEventListener('resize', resize);
+        
+        state.highScore = localStorage.getItem('corgiOdyssey_best') || 0;
+        ui.high.innerText = state.highScore;
+        
+        drawEnvironment();
+    }
+
+    function resetGame() {
+        AudioSys.init(); 
+        state.score = 0;
+        state.speed = 2.5;
+        state.lastSpeedBump = 0;
+        state.lastAchievement = 0;
+        state.frames = 0;
+        state.bgPos = 0;
+        state.timeOfDay = 0.0; 
+        
+        resize();
+        corgi.y = floorY - corgi.h;
+        corgi.dy = 0;
+        
+        obstacles = [];
+        bgObjects = [];
+        for(let i=0; i<10; i++) bgObjects.push({ x: Math.random() * V_WIDTH, type: 'tree' });
+        
+        ui.start.classList.add('hidden');
+        ui.over.classList.add('hidden');
+        ui.hud.classList.remove('hidden');
+        state.running = true;
+        
+        loop();
+    }
+
+    // --- LOGIC ---
+
+    function spawn() {
+        let lastX = obstacles.length > 0 ? obstacles[obstacles.length-1].x : 0;
+        let minGap = 150 + (state.speed * 20);
+        
+        if (V_WIDTH - lastX > minGap + (Math.random() * 200)) {
+            if (Math.random() < 0.45) {
+                let r = Math.random();
+                let obs = { x: V_WIDTH + 20, marked: false };
+                
+                const t = state.timeOfDay;
+                const isNight = (t > 0.45 && t < 0.85);
+                
+                if (r < 0.3) {
+                    if (isNight) {
+                        obs.type = 'bat';
+                        obs.y = floorY - 40 - Math.random() * 40;
+                        obs.w = 20; obs.h = 12;
+                    } else {
+                        obs.type = 'bird';
+                        obs.y = floorY - 50 - Math.random() * 50;
+                        obs.w = 20; obs.h = 12;
+                    }
+                } else {
+                    if (!isNight && Math.random() > 0.5) {
+                        obs.type = 'rock';
+                        obs.y = floorY - 20;
+                        obs.w = 24; obs.h = 20;
+                    } else {
+                        obs.type = 'stump';
+                        obs.y = floorY - 24;
+                        obs.w = 20; obs.h = 24;
+                    }
+                }
+                obstacles.push(obs);
+            }
+        }
+        
+        if (Math.random() < 0.02) bgObjects.push({ x: V_WIDTH + 40, type: 'tree' });
+    }
+
+    function update() {
+        state.frames++;
+        state.score += (state.speed / 10);
+        
+        // Accumulate bg position smoothly
+        state.bgPos += state.speed * 0.2;
+        
+        // Difficulty
+        let scoreFloor = Math.floor(state.score);
+        if (scoreFloor > 0 && scoreFloor % 200 === 0 && scoreFloor > state.lastSpeedBump) {
+            state.speed = Math.min(state.speed + 0.5, 12.0); 
+            state.lastSpeedBump = scoreFloor;
+        }
+        
+        if (scoreFloor > 0 && scoreFloor % 1000 === 0 && scoreFloor > state.lastAchievement) {
+             AudioSys.playLevelUp();
+             state.lastAchievement = scoreFloor;
+        }
+        
+        state.timeOfDay = (state.timeOfDay + 0.0001) % 1;
+        corgi.update();
+        
+        bgObjects.forEach(o => o.x -= state.speed * 0.5);
+        bgObjects = bgObjects.filter(o => o.x > -50);
+        
+        obstacles.forEach(o => {
+            o.x -= state.speed;
+            if (o.type === 'bat' || o.type === 'bird') o.x -= 1;
+        });
+        
+        const pad = 6;
+        for(let o of obstacles) {
+            if (
+                corgi.x + pad < o.x + o.w - pad &&
+                corgi.x + corgi.w - pad > o.x + pad &&
+                corgi.y + pad < o.y + o.h - pad &&
+                corgi.y + corgi.h - pad > o.y + pad
+            ) {
+                gameOver();
+                return;
+            }
+        }
+        obstacles = obstacles.filter(o => o.x > -50);
+        ui.score.innerText = Math.floor(state.score);
+    }
+
+    function drawEnvironment() {
+        let t = state.timeOfDay;
+        let c1, c2;
+        
+        const K_DAY_TOP = '#4facfe'; const K_DAY_BOT = '#00f2fe'; 
+        const K_SET_TOP = '#6d17cb'; const K_SET_BOT = '#cb3066'; 
+        const K_NIT_TOP = '#0f0c29'; const K_NIT_BOT = '#302b63'; 
+        const K_DAW_TOP = '#16222a'; const K_DAW_BOT = '#3a6073'; 
+
+        if (t < 0.25) {
+            let p = t / 0.25;
+            c1 = lerpColor(K_DAY_TOP, K_SET_TOP, p);
+            c2 = lerpColor(K_DAY_BOT, K_SET_BOT, p);
+        } else if (t < 0.5) {
+            let p = (t - 0.25) / 0.25;
+            c1 = lerpColor(K_SET_TOP, K_NIT_TOP, p);
+            c2 = lerpColor(K_SET_BOT, K_NIT_BOT, p);
+        } else if (t < 0.75) {
+            let p = (t - 0.5) / 0.25;
+            c1 = lerpColor(K_NIT_TOP, K_DAW_TOP, p);
+            c2 = lerpColor(K_NIT_BOT, K_DAW_BOT, p);
+        } else {
+            let p = (t - 0.75) / 0.25;
+            c1 = lerpColor(K_DAW_TOP, K_DAY_TOP, p);
+            c2 = lerpColor(K_DAW_BOT, K_DAY_BOT, p);
+        }
+
+        let grad = ctx.createLinearGradient(0, 0, 0, V_HEIGHT);
+        grad.addColorStop(0, c1);
+        grad.addColorStop(1, c2);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+        
+        if (t > 0.35 && t < 0.85) {
+            ctx.fillStyle = '#fff';
+            let alpha = 0;
+            if(t < 0.6) alpha = (t - 0.35) / 0.25;
+            else alpha = 1 - ((t - 0.6) / 0.25);
+            
+            stars.forEach(s => {
+                ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+                ctx.fillRect(s.x, s.y, 1, 1);
+            });
+            ctx.globalAlpha = 1.0;
+        }
+
+        let cx = V_WIDTH/2;
+        let cy = V_HEIGHT + 100;
+        let r = V_HEIGHT + 50;
+        let angle = Math.PI + (t * Math.PI * 2);
+        let bx = cx + Math.cos(angle) * r;
+        let by = cy + Math.sin(angle) * r;
+        
+        if (t < 0.4 || t > 0.8) { 
+            ctx.fillStyle = '#ff9f43';
+            ctx.beginPath(); ctx.arc(bx, by, 30, 0, Math.PI*2); ctx.fill();
+        } else { 
+            ctx.fillStyle = '#f6e58d';
+            ctx.beginPath(); ctx.arc(bx, by, 20, 0, Math.PI*2); ctx.fill();
+        }
+
+        let mColor = (t > 0.4 && t < 0.8) ? '#130f40' : 'rgba(20, 20, 40, 0.5)';
+        ctx.fillStyle = mColor;
+        ctx.beginPath();
+        ctx.moveTo(0, V_HEIGHT);
+        
+        for(let x=0; x<=V_WIDTH; x+=20) {
+            let h = Math.sin((x + state.bgPos) * 0.01) * 30 + 50;
+            ctx.lineTo(x, V_HEIGHT - h);
+        }
+        ctx.lineTo(V_WIDTH, V_HEIGHT); ctx.fill();
+
+        bgObjects.forEach(o => {
+            if(o.type === 'tree') ctx.drawImage(AssetManager.sprites.treeFar, Math.floor(o.x), floorY - 80);
+        });
+        
+        const pattern = ctx.createPattern(AssetManager.sprites.groundTile, 'repeat-x');
+        ctx.save();
+        ctx.translate(-Math.floor(state.bgPos * 5) % 64, floorY);
+        ctx.fillStyle = pattern;
+        ctx.fillRect(0, 0, V_WIDTH + 64, 64);
+        ctx.restore();
+        
+        if (t > 0.45 && t < 0.85) {
+            let dark = 0;
+            if (t < 0.65) dark = (t - 0.45) / 0.2;
+            else dark = 1 - ((t - 0.65) / 0.2);
+            ctx.fillStyle = `rgba(0,0,30,${dark * 0.4})`;
+            ctx.fillRect(0, 0, V_WIDTH, V_HEIGHT);
+        }
+    }
+
+    function draw() {
+        ctx.clearRect(0,0,V_WIDTH,V_HEIGHT);
+        drawEnvironment();
+        
+        obstacles.forEach(o => {
+            if (o.type === 'stump') ctx.drawImage(AssetManager.sprites.stump, Math.floor(o.x), Math.floor(o.y));
+            else if (o.type === 'rock') ctx.drawImage(AssetManager.sprites.rock, Math.floor(o.x), Math.floor(o.y));
+            else if (o.type === 'bat') {
+                let frame = Math.floor(state.frames / 10) % 2;
+                ctx.drawImage(AssetManager.sprites.bat, frame * 24, 0, 24, 16, Math.floor(o.x), Math.floor(o.y), 24, 16);
+            } else if (o.type === 'bird') {
+                let frame = Math.floor(state.frames / 10) % 2;
+                ctx.drawImage(AssetManager.sprites.bird, frame * 24, 0, 24, 16, Math.floor(o.x), Math.floor(o.y), 24, 16);
+            }
+        });
+        
+        corgi.draw();
+        
+        ctx.fillStyle = 'rgba(0,0,0,0.05)';
+        for(let y=0; y<V_HEIGHT; y+=2) ctx.fillRect(0, y, V_WIDTH, 1);
+    }
+
+    function loop() {
+        if(!state.running) return;
+        spawn();
+        update();
+        if(state.running) {
+            draw();
+            requestAnimationFrame(loop);
+        }
+    }
+
+    function gameOver() {
+        state.running = false;
+        if(state.score > state.highScore) {
+            state.highScore = Math.floor(state.score);
+            localStorage.setItem('corgiOdyssey_best', state.highScore);
+        }
+        ui.final.innerText = Math.floor(state.score);
+        ui.hud.classList.add('hidden');
+        ui.over.classList.remove('hidden');
+    }
+
+    const controls = { jump: false };
+    function handleInput(e) {
+        if(e.type === 'keydown' && (e.code === 'Space' || e.code === 'ArrowUp')) controls.jump = true;
+        if(e.type === 'touchstart' || e.type === 'mousedown') controls.jump = true;
+        
+        if((e.code === 'Space' || e.type === 'touchstart') && e.target === canvas) e.preventDefault();
+    }
+    
+    window.addEventListener('keydown', handleInput);
+    window.addEventListener('touchstart', handleInput, {passive: false});
+    window.addEventListener('mousedown', handleInput);
+    
+    ui.startBtn.addEventListener('click', resetGame);
+    ui.restartBtn.addEventListener('click', resetGame);
+
+    init();
+
+</script>
+</body>
+</html>
